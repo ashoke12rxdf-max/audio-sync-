@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SceneTimer — Audio Scene Duration Analyzer</title>
+  <meta name="description" content="Upload a narration audio file and your scene-wise script. SceneTimer analyzes silence gaps to calculate the exact duration of each scene in your recording." />
+  <meta name="keywords" content="scene timer, audio analysis, narration, scene duration, voiceover timing, audio scene splitter" />
+  <link rel="stylesheet" href="style.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⏱️</text></svg>" />
+</head>
+<body>
+
+<main class="app-container">
+
+  <!-- Header -->
+  <header class="header">
+    <div class="header__badge">
+      <span class="header__badge-dot"></span>
+      Client-Side Audio Analysis
+    </div>
+    <h1>SceneTimer</h1>
+    <p class="header__subtitle">
+      Upload your narration audio &amp; scene script — get precise timing for every scene, instantly in your browser.
+    </p>
+  </header>
+
+  <!-- Audio Upload -->
+  <section class="card" id="upload-section">
+    <div class="card__label">
+      <span class="card__label-icon">🎙️</span>
+      Audio File
+    </div>
+    <div class="dropzone" id="audio-dropzone">
+      <input type="file" accept="audio/*" id="audio-input" style="display:none" />
+      <div id="dropzone-empty">
+        <span class="dropzone__icon">🎵</span>
+        <p class="dropzone__text">Drag &amp; drop your audio file or <strong>click to browse</strong></p>
+        <p class="dropzone__hint">Supports MP3, WAV, M4A, OGG, FLAC, and more</p>
+      </div>
+      <div id="dropzone-filled" class="dropzone__file-info hidden">
+        <span>✅</span>
+        <span class="file-name" id="file-name"></span>
+        <span class="file-size" id="file-size"></span>
+        <button class="dropzone__remove" id="remove-file-btn">Remove</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Script Input -->
+  <section class="card" id="script-section">
+    <div class="card__label">
+      <span class="card__label-icon">📝</span>
+      Narration Script
+    </div>
+    <textarea
+      class="script-input"
+      id="script-textarea"
+      placeholder="Scene 1: The sun rises over the mountains, casting golden light across the valley...&#10;Scene 2: A lone traveler walks along the dusty road, his shadow stretching behind him...&#10;Scene 3: The village appears in the distance, smoke rising from stone chimneys..."
+    ></textarea>
+  </section>
+
+  <!-- Analyze Button -->
+  <button class="analyze-btn" id="analyze-button">
+    ⚡ Analyze Scene Timing
+  </button>
+
+  <!-- Error -->
+  <div class="error-msg hidden" id="error-message">
+    <span>⚠️</span>
+    <span id="error-text"></span>
+  </div>
+
+  <!-- Results -->
+  <section class="results hidden" id="results-section">
+    <div class="results__header">
+      <h2 class="results__title">Scene Breakdown</h2>
+      <span class="results__method" id="results-method"></span>
+    </div>
+
+    <!-- Waveform -->
+    <div class="waveform-container">
+      <div class="waveform-label">Audio Waveform &amp; Scene Boundaries</div>
+      <canvas id="waveform-canvas"></canvas>
+    </div>
+
+    <!-- Timeline -->
+    <div class="timeline" id="timeline"></div>
+
+    <!-- Scene Cards -->
+    <div class="scene-list" id="scene-list"></div>
+
+    <!-- Summary -->
+    <div class="results__summary">
+      <div class="results__total">
+        Total Duration:
+        <span class="results__total-value" id="total-duration"></span>
+        <span class="results__total-count" id="total-scenes"></span>
+      </div>
+      <button class="copy-btn" id="copy-button">📋 Copy Results</button>
+    </div>
+  </section>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <p class="footer__text">
+      SceneTimer — All processing happens locally in your browser. No data is uploaded.
+    </p>
+  </footer>
+
+</main>
+
+<script>
+/* ═══════════════════════════════════════════════════
+   SceneTimer — Client-Side Audio Scene Analyzer
+   ═══════════════════════════════════════════════════ */
+
+const SEGMENT_COLORS = [
+  '#7c5cfc', '#a855f7', '#6366f1', '#8b5cf6', '#c084fc',
+  '#818cf8', '#a78bfa', '#7e22ce', '#6d28d9', '#9333ea',
+  '#7c3aed', '#5b21b6', '#4f46e5', '#4338ca', '#6c63ff',
+];
+
+/* ── DOM refs ── */
+const dropzone       = document.getElementById('audio-dropzone');
+const audioInput     = document.getElementById('audio-input');
+const dropzoneEmpty  = document.getElementById('dropzone-empty');
+const dropzoneFilled = document.getElementById('dropzone-filled');
+const fileNameEl     = document.getElementById('file-name');
+const fileSizeEl     = document.getElementById('file-size');
+const removeBtn      = document.getElementById('remove-file-btn');
+const scriptArea     = document.getElementById('script-textarea');
+const analyzeBtn     = document.getElementById('analyze-button');
+const errorBox       = document.getElementById('error-message');
+const errorText      = document.getElementById('error-text');
+const resultsSection = document.getElementById('results-section');
+const methodBadge    = document.getElementById('results-method');
+const canvas         = document.getElementById('waveform-canvas');
+const timelineEl     = document.getElementById('timeline');
+const sceneListEl    = document.getElementById('scene-list');
+const totalDurEl     = document.getElementById('total-duration');
+const totalCountEl   = document.getElementById('total-scenes');
+const copyBtn        = document.getElementById('copy-button');
+
+let currentAudioFile = null;
+let currentResults   = null;
+
+/* ── Helpers ── */
+function formatDuration(sec) {
+  if (sec < 60) return sec.toFixed(1) + 's';
+  const m = Math.floor(sec / 60);
+  const s = (sec % 60).toFixed(1);
+  return m + 'm ' + s + 's';
+}
+
+function formatTimestamp(sec) {
+  const m = String(Math.floor(sec / 60)).padStart(2, '0');
+  const s = String(Math.floor(sec % 60)).padStart(2, '0');
+  const ms = Math.floor((sec % 1) * 10);
+  return m + ':' + s + '.' + ms;
+}
+
+function showError(msg) {
+  errorText.textContent = msg;
+  errorBox.classList.remove('hidden');
+}
+
+function hideError() {
+  errorBox.classList.add('hidden');
+}
+
+/* ── File handling ── */
+function setFile(file) {
+  if (!file) return;
+  if (!file.type.startsWith('audio/')) {
+    showError('Please select a valid audio file (MP3, WAV, M4A, etc.).');
+    return;
+  }
+  currentAudioFile = file;
+  fileNameEl.textContent = file.name;
+  fileSizeEl.textContent = '(' + (file.size / (1024 * 1024)).toFixed(1) + ' MB)';
+  dropzoneEmpty.classList.add('hidden');
+  dropzoneFilled.classList.remove('hidden');
+  dropzone.classList.add('dropzone--has-file');
+  hideError();
+}
+
+function clearFile() {
+  currentAudioFile = null;
+  audioInput.value = '';
+  dropzoneEmpty.classList.remove('hidden');
+  dropzoneFilled.classList.add('hidden');
+  dropzone.classList.remove('dropzone--has-file');
+  resultsSection.classList.add('hidden');
+  currentResults = null;
+}
+
+/* Drop zone events */
+dropzone.addEventListener('click', function(e) {
+  if (e.target === removeBtn || e.target.closest('.dropzone__remove')) return;
+  audioInput.click();
+});
+
+audioInput.addEventListener('change', function() {
+  if (this.files[0]) setFile(this.files[0]);
+});
+
+removeBtn.addEventListener('click', function(e) {
+  e.stopPropagation();
+  clearFile();
+});
+
+dropzone.addEventListener('dragover', function(e) {
+  e.preventDefault();
+  e.stopPropagation();
+  this.classList.add('dropzone--active');
+});
+
+dropzone.addEventListener('dragleave', function(e) {
+  e.preventDefault();
+  e.stopPropagation();
+  this.classList.remove('dropzone--active');
+});
+
+dropzone.addEventListener('drop', function(e) {
+  e.preventDefault();
+  e.stopPropagation();
+  this.classList.remove('dropzone--active');
+  const file = e.dataTransfer.files[0];
+  if (file) setFile(file);
+});
+
+/* ── Parse script ── */
+function parseScript(text) {
+  /* Pattern: Scene 1: ... , Scene 2: ...   or   Scene 1 - ...  */
+  const re = /scene\s*(\d+)\s*[:：\-–—]/gi;
+  const matches = [...text.matchAll(re)];
+
+  if (matches.length >= 2) {
+    const scenes = [];
+    for (let i = 0; i < matches.length; i++) {
+      const start = matches[i].index + matches[i][0].length;
+      const end = i < matches.length - 1 ? matches[i + 1].index : text.length;
+      const content = text.slice(start, end).trim().replace(/[,;]\s*$/, '');
+      scenes.push({ label: 'Scene ' + matches[i][1], content: content });
+    }
+    return scenes;
+  }
+
+  /* Fallback: split by newlines */
+  const lines = text.split(/\n/).map(l => l.trim()).filter(Boolean);
+  if (lines.length >= 2) {
+    return lines.map(function(line, i) {
+      const cleaned = line.replace(/^scene\s*\d+\s*[:：\-–—]\s*/i, '');
+      return { label: 'Scene ' + (i + 1), content: cleaned || line };
+    });
+  }
+
+  return null;
+}
+
+/* ── Audio analysis ── */
+async function analyzeAudio(file, numScenes) {
+  const arrayBuffer = await file.arrayBuffer();
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const buf = await ctx.decodeAudioData(arrayBuffer);
+  const raw = buf.getChannelData(0);
+  const sr  = buf.sampleRate;
+  const dur = buf.duration;
+
+  /* RMS energy (50ms window, 25ms hop) */
+  const winSamples = Math.floor(sr * 0.05);
+  const hopSamples = Math.floor(winSamples / 2);
+  const energies = [];
+
+  for (let i = 0; i + winSamples <= raw.length; i += hopSamples) {
+    let sum = 0;
+    for (let j = 0; j < winSamples; j++) sum += raw[i + j] * raw[i + j];
+    energies.push({ time: i / sr, energy: Math.sqrt(sum / winSamples) });
+  }
+
+  /* Waveform envelope for visualisation (500 bars) */
+  const bars = 500;
+  const waveform = [];
+  const vizWin = Math.floor(raw.length / bars);
+  for (let i = 0; i < bars; i++) {
+    let mx = 0;
+    const base = i * vizWin;
+    for (let j = 0; j < vizWin && base + j < raw.length; j++) {
+      const a = Math.abs(raw[base + j]);
+      if (a > mx) mx = a;
+    }
+    waveform.push(mx);
+  }
+
+  /* Adaptive silence threshold */
+  const sorted = energies.map(e => e.energy).sort((a, b) => a - b);
+  const p15  = sorted[Math.floor(sorted.length * 0.15)];
+  const maxE = sorted[sorted.length - 1];
+  const threshold = Math.max(p15 * 3, maxE * 0.05);
+
+  /* Detect silence regions */
+  const MIN_SILENCE = 0.15; /* 150ms */
+  const silences = [];
+  let sStart = null;
+
+  for (const f of energies) {
+    if (f.energy < threshold) {
+      if (sStart === null) sStart = f.time;
+    } else {
+      if (sStart !== null) {
+        const d = f.time - sStart;
+        if (d >= MIN_SILENCE) {
+          silences.push({
+            start: sStart, end: f.time,
+            duration: d,
+            midpoint: (sStart + f.time) / 2,
+          });
+        }
+        sStart = null;
+      }
+    }
+  }
+
+  /* Pick split points */
+  const numSplits = numScenes - 1;
+  let points = [];
+  let method = 'silence';
+
+  if (silences.length >= numSplits) {
+    const bySil = silences.slice().sort((a, b) => b.duration - a.duration);
+    points = bySil.slice(0, numSplits).map(r => r.midpoint).sort((a, b) => a - b);
+  } else {
+    method = 'estimated';
+    /* Start with any silences we found */
+    points = silences.map(r => r.midpoint).sort((a, b) => a - b);
+    /* Fill remaining splits by bisecting the widest gap */
+    while (points.length < numSplits) {
+      const all = [0].concat(points, [dur]);
+      let maxGap = 0, maxIdx = 0;
+      for (let i = 0; i < all.length - 1; i++) {
+        const g = all[i + 1] - all[i];
+        if (g > maxGap) { maxGap = g; maxIdx = i; }
+      }
+      points.push((all[maxIdx] + all[maxIdx + 1]) / 2);
+      points.sort((a, b) => a - b);
+    }
+    if (points.length > numSplits) {
+      const bySil = silences.slice().sort((a, b) => b.duration - a.duration);
+      points = bySil.slice(0, numSplits).map(r => r.midpoint).sort((a, b) => a - b);
+    }
+  }
+
+  ctx.close();
+  return { points: points, duration: dur, waveform: waveform, method: method };
+}
+
+/* ── Draw waveform ── */
+function drawWaveform(waveform, scenes, totalDuration) {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width  = rect.width  * dpr;
+  canvas.height = rect.height * dpr;
+  const c = canvas.getContext('2d');
+  c.scale(dpr, dpr);
+
+  const W = rect.width;
+  const H = rect.height;
+  const barW = W / waveform.length;
+  const maxVal = Math.max.apply(null, waveform) || 0.01;
+
+  c.clearRect(0, 0, W, H);
+
+  /* Bars coloured by scene */
+  for (let i = 0; i < waveform.length; i++) {
+    const h = (waveform[i] / maxVal) * (H * 0.85);
+    const x = i * barW;
+    const y = (H - h) / 2;
+    const t = (i / waveform.length) * totalDuration;
+
+    let sceneIdx = scenes.length - 1;
+    for (let s = 0; s < scenes.length; s++) {
+      if (t >= scenes[s].start && t < scenes[s].end) { sceneIdx = s; break; }
+    }
+
+    c.fillStyle = SEGMENT_COLORS[sceneIdx % SEGMENT_COLORS.length] + 'bb';
+    c.fillRect(x, y, Math.max(barW - 0.5, 0.5), h);
+  }
+
+  /* Split lines */
+  c.setLineDash([4, 4]);
+  c.lineWidth = 1;
+  c.strokeStyle = 'rgba(255,255,255,0.35)';
+  for (const s of scenes) {
+    if (s.start > 0) {
+      const x = (s.start / totalDuration) * W;
+      c.beginPath();
+      c.moveTo(x, 0);
+      c.lineTo(x, H);
+      c.stroke();
+    }
+  }
+  c.setLineDash([]);
+}
+
+/* ── Render results ── */
+function renderResults(results) {
+  currentResults = results;
+  const { scenes, totalDuration, waveform, method } = results;
+
+  /* Method badge */
+  methodBadge.textContent = method === 'silence'
+    ? '🔇 Silence Detection'
+    : '📐 Estimated Split';
+
+  /* Waveform */
+  drawWaveform(waveform, scenes, totalDuration);
+
+  /* Timeline */
+  timelineEl.innerHTML = '';
+  scenes.forEach(function(scene, idx) {
+    const seg = document.createElement('div');
+    seg.className = 'timeline__segment';
+    seg.style.width = ((scene.duration / totalDuration) * 100) + '%';
+    seg.style.backgroundColor = SEGMENT_COLORS[idx % SEGMENT_COLORS.length];
+    seg.title = scene.label + ': ' + formatDuration(scene.duration);
+    if ((scene.duration / totalDuration) * 100 > 6) seg.textContent = 'S' + (idx + 1);
+    timelineEl.appendChild(seg);
+  });
+
+  /* Scene cards */
+  sceneListEl.innerHTML = '';
+  scenes.forEach(function(scene, idx) {
+    const card = document.createElement('div');
+    card.className = 'scene-card';
+    card.style.animationDelay = (idx * 0.05) + 's';
+    card.innerHTML =
+      '<div class="scene-card__index" style="background:' + SEGMENT_COLORS[idx % SEGMENT_COLORS.length] + '">' + (idx + 1) + '</div>' +
+      '<div class="scene-card__info">' +
+        '<div class="scene-card__name">' + escapeHtml(scene.label) + '</div>' +
+        '<div class="scene-card__content">' + escapeHtml(scene.content) + '</div>' +
+      '</div>' +
+      '<div class="scene-card__timing">' +
+        '<div class="scene-card__duration">' + formatDuration(scene.duration) + '</div>' +
+        '<div class="scene-card__range">' + formatTimestamp(scene.start) + ' – ' + formatTimestamp(scene.end) + '</div>' +
+      '</div>';
+    sceneListEl.appendChild(card);
+  });
+
+  /* Summary */
+  totalDurEl.textContent = formatDuration(totalDuration);
+  totalCountEl.textContent = '(' + scenes.length + ' scenes)';
+
+  /* Show */
+  resultsSection.classList.remove('hidden');
+  resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function escapeHtml(str) {
+  const div = document.createElement('div');
+  div.textContent = str;
+  return div.innerHTML;
+}
+
+/* ── Analyze button ── */
+analyzeBtn.addEventListener('click', async function() {
+  hideError();
+
+  if (!currentAudioFile) {
+    showError('Please upload an audio file first.');
+    return;
+  }
+
+  const scriptText = scriptArea.value.trim();
+  if (!scriptText) {
+    showError('Please enter the narration script with scene labels.');
+    return;
+  }
+
+  const scenes = parseScript(scriptText);
+  if (!scenes || scenes.length < 2) {
+    showError('Could not detect multiple scenes. Use the format:\nScene 1: ...\nScene 2: ...');
+    return;
+  }
+
+  /* Processing state */
+  analyzeBtn.disabled = true;
+  analyzeBtn.classList.add('analyze-btn--processing');
+  analyzeBtn.innerHTML = '<div class="spinner"></div> Analysing audio…';
+  resultsSection.classList.add('hidden');
+
+  try {
+    const result = await analyzeAudio(currentAudioFile, scenes.length);
+
+    /* Build scene results */
+    const sceneResults = [];
+    let prev = 0;
+    for (let i = 0; i < result.points.length; i++) {
+      sceneResults.push({
+        label: scenes[i].label,
+        content: scenes[i].content,
+        duration: result.points[i] - prev,
+        start: prev,
+        end: result.points[i],
+      });
+      prev = result.points[i];
+    }
+    sceneResults.push({
+      label: scenes[scenes.length - 1].label,
+      content: scenes[scenes.length - 1].content,
+      duration: result.duration - prev,
+      start: prev,
+      end: result.duration,
+    });
+
+    renderResults({
+      scenes: sceneResults,
+      totalDuration: result.duration,
+      waveform: result.waveform,
+      method: result.method,
+    });
+
+  } catch (err) {
+    console.error(err);
+    showError('Error analysing audio: ' + err.message);
+  } finally {
+    analyzeBtn.disabled = false;
+    analyzeBtn.classList.remove('analyze-btn--processing');
+    analyzeBtn.innerHTML = '⚡ Analyze Scene Timing';
+  }
+});
+
+/* ── Copy button ── */
+copyBtn.addEventListener('click', function() {
+  if (!currentResults) return;
+  const text = currentResults.scenes
+    .map(function(s) { return s.label + ' : ' + formatDuration(s.duration); })
+    .join('\n');
+  navigator.clipboard.writeText(text).then(function() {
+    copyBtn.textContent = '✓ Copied!';
+    copyBtn.classList.add('copy-btn--copied');
+    setTimeout(function() {
+      copyBtn.textContent = '📋 Copy Results';
+      copyBtn.classList.remove('copy-btn--copied');
+    }, 2000);
+  });
+});
+
+/* ── Redraw waveform on resize ── */
+let resizeTimer;
+window.addEventListener('resize', function() {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(function() {
+    if (currentResults) {
+      drawWaveform(currentResults.waveform, currentResults.scenes, currentResults.totalDuration);
+    }
+  }, 200);
+});
+</script>
+
+</body>
+</html>
